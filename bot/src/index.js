@@ -8,7 +8,9 @@ import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
-import { addUser, removeUser, allUsers, userList, countPdf, storeKind } from './store.js';
+import { addUser, removeUser, allUsers, userList, countPdf, storeKind, logEvent, events, leads } from './store.js';
+import { setupLeads, leadButton } from './leads.js';
+import { buildStats } from './stats.js';
 
 const TOKEN = process.env.BOT_TOKEN;
 if (!TOKEN) { console.error('Нет переменной окружения BOT_TOKEN'); process.exit(1); }
@@ -21,10 +23,16 @@ const PUBLIC_URL = (process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL |
 const HOOK_PATH = '/tg/' + createHash('sha256').update(TOKEN).digest('hex').slice(0, 24);
 
 const bot = new Bot(TOKEN);
+const langs = new Map(); // язык, выбранный пользователем командой /ru или /uz
 const ADMINS = new Set((process.env.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
 
 // запоминаем каждого, кто пишет боту, чтобы потом можно было сделать рассылку
 bot.use(async (ctx, next) => { if (ctx.from?.id && !ctx.from.is_bot) addUser(ctx.from); await next(); });
+
+// заявки уходят в группу менеджеров (LEADS_CHAT_ID), без неё — администраторам в личку
+const LEADS_CHAT = process.env.LEADS_CHAT_ID || '';
+const userLangEarly = ctx => langs.get(ctx.from?.id) || (String(ctx.from?.language_code || '').startsWith('uz') ? 'uz' : 'ru');
+let leadsApi;
 
 const HELP = {
   ru: [
@@ -61,8 +69,7 @@ const MISSING = {
 };
 
 // язык пользователя: выбранный командой /ru или /uz, иначе язык Telegram
-const langs = new Map();
-const userLang = ctx => langs.get(ctx.from?.id) || (String(ctx.from?.language_code || '').startsWith('uz') ? 'uz' : 'ru');
+const userLang = userLangEarly;
 
 const keyboard = lang => new InlineKeyboard()
   .webApp(L(lang, 'Открыть калькулятор', 'Kalkulyatorni ochish'), WEBAPP_URL).row()
@@ -78,10 +85,11 @@ function caption(p) {
   ].join('\n');
 }
 
-async function sendSchedule(chatId, p) {
+async function sendSchedule(chatId, p, src = 'chat') {
   const pdf = await buildPdf(p);
-  await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p) });
+  await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p), reply_markup: leadButton(p, p.lang) });
   countPdf(chatId);
+  logEvent({ kind: p.kind, loan: p.loan, months: p.months, rate: p.rate, type: p.type, src, lang: p.lang, uid: chatId });
 }
 
 // Текст рассылки об обновлении (два языка в одном сообщении)
@@ -106,6 +114,17 @@ const ANNOUNCE = [
 ].join('\n');
 
 const isAdmin = ctx => ADMINS.has(String(ctx.from?.id));
+leadsApi = setupLeads(bot, { leadsChat: LEADS_CHAT, admins: ADMINS, userLang });
+
+// /chatid — узнать id группы для LEADS_CHAT_ID (добавьте бота в группу и отправьте там /chatid)
+bot.command('chatid', ctx => (isAdmin(ctx) ? ctx.reply(`Chat ID: <code>${ctx.chat.id}</code>`, { parse_mode: 'HTML' }) : undefined));
+
+// /stats — статистика для администратора
+bot.command('stats', async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
+  const [ev, ld, us] = await Promise.all([events(), leads(), userList()]);
+  await ctx.reply(buildStats({ events: ev, leads: ld, users: us }), { parse_mode: 'HTML' });
+});
 const pending = new Map(); // админ → текст, ожидающий подтверждения
 
 bot.command('myid', ctx => ctx.reply(`Ваш Telegram ID / Sizning Telegram ID: <code>${ctx.from.id}</code>`, { parse_mode: 'HTML' }));
@@ -230,7 +249,8 @@ http.createServer(async (req, res) => {
     recent.set(user.id, Date.now());
     addUser(user);
     const p = normalize(params || {});
-    await sendSchedule(user.id, p);
+    if (body.includes('"lead":true')) await leadsApi.begin(user.id, user, p.lang, p, 'miniapp');
+    else await sendSchedule(user.id, p, 'miniapp');
     json(res, 200, { ok: true });
   } catch (e) {
     console.error('Ошибка /api/pdf:', e);

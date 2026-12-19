@@ -86,7 +86,7 @@ export async function removeUser(id) {
 
 export async function allUsers() {
   if (storeKind === 'redis') return (await redis('SMEMBERS', SET)) || [];
-  return Object.keys(await load());
+  return Object.keys(await load()).filter(k => !k.startsWith('_'));
 }
 
 /** Все пользователи с профилями, сначала самые недавние. */
@@ -101,9 +101,46 @@ export async function userList() {
       return { id, ...o };
     });
   } else {
-    list = Object.entries(await load()).map(([id, o]) => ({ id, ...o }));
+    list = Object.entries(await load()).filter(([id]) => !id.startsWith('_')).map(([id, o]) => ({ id, ...o }));
   }
   return list
     .map(u => ({ id: u.id, username: u.username || '', name: u.name || '', lang: u.lang || '', first: +u.first || 0, last: +u.last || 0, pdf: +u.pdf || 0 }))
     .sort((a, b) => b.last - a.last);
+}
+
+// ---- события (расчёты) и заявки: для статистики и нумерации заявок ----
+const EV = 'tbc-bot:ev', LEADS = 'tbc-bot:leads', LEAD_N = 'tbc-bot:lead-n', MAX_EV = 20000;
+
+/** Записать расчёт: {t, kind, loan, months, rate, type, src, lang, uid}. */
+export async function logEvent(ev) {
+  const e = { t: Date.now(), ...ev };
+  try {
+    if (storeKind === 'redis') await pipeline([['LPUSH', EV, JSON.stringify(e)], ['LTRIM', EV, '0', String(MAX_EV - 1)]]);
+    else { const d = await load(); (d._ev ||= []).unshift(e); d._ev.length = Math.min(d._ev.length, MAX_EV); await save(); }
+  } catch (err) { console.error('Событие:', err.message); }
+}
+
+/** Сохранить заявку и вернуть её номер. */
+export async function saveLead(lead) {
+  const l = { t: Date.now(), ...lead };
+  if (storeKind === 'redis') {
+    const [n] = await pipeline([['INCR', LEAD_N]]);
+    l.n = n;
+    await pipeline([['LPUSH', LEADS, JSON.stringify(l)], ['LTRIM', LEADS, '0', String(MAX_EV - 1)]]);
+  } else {
+    const d = await load();
+    d._leadN = (d._leadN || 0) + 1; l.n = d._leadN;
+    (d._leads ||= []).unshift(l);
+    await save();
+  }
+  return l.n;
+}
+
+export async function events() {
+  if (storeKind === 'redis') return ((await redis('LRANGE', EV, '0', '-1')) || []).map(s => JSON.parse(s));
+  return (await load())._ev || [];
+}
+export async function leads() {
+  if (storeKind === 'redis') return ((await redis('LRANGE', LEADS, '0', '-1')) || []).map(s => JSON.parse(s));
+  return (await load())._leads || [];
 }

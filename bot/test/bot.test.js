@@ -61,3 +61,21 @@ test('узбекский: язык сообщения и PDF', async () => {
   const buf = await buildPdf(p);
   assert.equal(buf.subarray(0, 4).toString(), '%PDF');
 });
+
+test('заявка: данные кнопки помещаются в 64 байта', async () => {
+  const { leadData } = await import('../src/leads.js');
+  const p = normalize({ kind: 'sec', loan: 12e9, months: 84, rate: 27.5, type: 'dif' });
+  assert.ok(Buffer.byteLength(leadData(p)) <= 64);
+  assert.match(leadData(p), /^app:sec:12000000000:84:27.5:d$/);
+});
+
+test('статистика считается', async () => {
+  const { buildStats } = await import('../src/stats.js');
+  const now = Date.now();
+  const events = [{ t: now, kind: 'unsec', loan: 300e6, months: 24, rate: 30, src: 'chat', lang: 'ru' }, { t: now - 2 * 864e5, kind: 'sec', loan: 2e9, months: 60, rate: 22, src: 'miniapp', lang: 'uz', type: 'dif' }];
+  const leads = [{ t: now, calc: { kind: 'unsec' } }];
+  const users = [{ first: now, last: now }];
+  const txt = buildStats({ events, leads, users, now });
+  assert.match(txt, /Всё время: 2 · 1 · 50%/);
+  assert.match(txt, /мини-приложение 1 · чат 1/);
+});
