@@ -283,8 +283,9 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
     for (const l of (await allLeads()).filter(l => l.status === 'new' && !l.reminded && now - l.t > 30 * 60e3 && now - l.t < 24 * 3600e3)) {
       await updateLead(l.n, { reminded: now });
       const m = l.msgs?.find(x => x.chat === String(leadsChat));
-      await bot.api.sendMessage(leadsChat, `⏰ Заявку №${l.n} никто не взял уже ${Math.round((now - l.t) / 60e3)} мин. / №${l.n} arizani hali hech kim olmadi.`,
-        m ? { reply_parameters: { message_id: m.id, allow_sending_without_reply: true } } : {}).catch(() => {});
+      const r = await bot.api.sendMessage(leadsChat, `⏰ Заявку №${l.n} никто не взял уже ${Math.round((now - l.t) / 60e3)} мин. / №${l.n} arizani hali hech kim olmadi.`,
+        m ? { reply_parameters: { message_id: m.id, allow_sending_without_reply: true } } : {}).catch(() => null);
+      if (r) await updateLead(l.n, { rmsg: { chat: String(leadsChat), id: r.message_id } });
     }
   }
 

@@ -167,9 +167,15 @@ bot.command('resetstats', async ctx => {
 bot.callbackQuery('rs:no', async ctx => { await ctx.answerCallbackQuery(); await ctx.editMessageText('Отменено. / Bekor qilindi.'); });
 bot.callbackQuery('rs:go', async ctx => {
   if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
-  await resetStats();
   await ctx.answerCallbackQuery('OK');
-  await ctx.editMessageText('✅ Статистика обнулена, отчёты считаются с этого момента. / Statistika tozalandi, hisobotlar shu paytdan boshlab hisoblanadi.');
+  // удалить карточки заявок и напоминания, которые бот отправил в группу и админам
+  const old = (await leads()).flatMap(l => [...(l.msgs || []), ...(l.rmsg ? [l.rmsg] : [])]);
+  let del = 0;
+  for (const m of old) if (await bot.api.deleteMessage(m.chat, m.id).then(() => true, () => false)) del++;
+  await resetStats();
+  const left = old.length - del;
+  await ctx.editMessageText(`✅ Статистика обнулена, отчёты считаются с этого момента. Удалено сообщений с заявками: ${del}.` + (left ? ` Не удалось удалить ${left} (Telegram позволяет боту удалять только сообщения младше 48 часов) — удалите их вручную.` : '') +
+    `\n\n✅ Statistika tozalandi. O‘chirilgan ariza xabarlari: ${del}.` + (left ? ` ${left} tasini o‘chirib bo‘lmadi (bot faqat 48 soatdan yangi xabarlarni o‘chira oladi), ularni qo‘lda o‘chiring.` : ''));
 });
 const pending = new Map(); // админ → текст, ожидающий подтверждения
 
