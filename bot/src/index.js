@@ -8,6 +8,7 @@ import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
+import { addUser, removeUser, allUsers, storeKind } from './store.js';
 
 const TOKEN = process.env.BOT_TOKEN;
 if (!TOKEN) { console.error('Нет переменной окружения BOT_TOKEN'); process.exit(1); }
@@ -20,6 +21,10 @@ const PUBLIC_URL = (process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL |
 const HOOK_PATH = '/tg/' + createHash('sha256').update(TOKEN).digest('hex').slice(0, 24);
 
 const bot = new Bot(TOKEN);
+const ADMINS = new Set((process.env.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
+
+// запоминаем каждого, кто пишет боту, чтобы потом можно было сделать рассылку
+bot.use(async (ctx, next) => { if (ctx.from?.id && !ctx.from.is_bot) addUser(ctx.from.id); await next(); });
 
 const HELP = {
   ru: [
@@ -78,6 +83,69 @@ async function sendSchedule(chatId, p) {
   await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p) });
 }
 
+// Текст рассылки об обновлении (два языка в одном сообщении)
+const ANNOUNCE = [
+  '🔄 <b>Бот обновлён!</b>',
+  'Теперь калькулятор полностью для бизнеса TBC Bank: рассчитайте кредит и получите готовый график платежей в PDF.',
+  '',
+  '💼 <b>TBC Бизнес без залога</b>: от 10 до 600 млн сум, 29–38%, от 3 до 36 месяцев',
+  '🏦 <b>TBC Бизнес под залог</b>: до 12 млрд сум, 22–28%, до 84 месяцев',
+  '',
+  'Чтобы обновить бота, нажмите /start',
+  '',
+  '—',
+  '',
+  '🔄 <b>Bot yangilandi!</b>',
+  'Endi kalkulyator to‘liq TBC Bank biznes kreditlari uchun: kreditni hisoblang va tayyor to‘lov jadvalini PDF formatida oling.',
+  '',
+  '💼 <b>TBC Biznes ta’minotsiz</b>: 10 mln dan 600 mln so‘mgacha, 29–38%, 3 oydan 36 oygacha',
+  '🏦 <b>TBC Biznes garovli</b>: 12 mlrd so‘mgacha, 22–28%, 84 oygacha',
+  '',
+  'Botni yangilash uchun /start ni bosing',
+].join('\n');
+
+const isAdmin = ctx => ADMINS.has(String(ctx.from?.id));
+const pending = new Map(); // админ → текст, ожидающий подтверждения
+
+bot.command('myid', ctx => ctx.reply(`Ваш Telegram ID / Sizning Telegram ID: <code>${ctx.from.id}</code>`, { parse_mode: 'HTML' }));
+
+// /broadcast — разослать объявление об обновлении; /broadcast текст — разослать свой текст
+bot.command('broadcast', async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
+  const custom = ctx.match?.trim();
+  const text = custom ? custom.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]) : ANNOUNCE;
+  const users = await allUsers();
+  pending.set(ctx.from.id, text);
+  await ctx.reply(text, { parse_mode: 'HTML' });
+  return ctx.reply(`Вот так будет выглядеть сообщение. Отправить его ${users.length} пользователям?\nХранилище: ${storeKind === 'redis' ? 'Upstash Redis' : 'файл на сервере (сбрасывается при обновлении)'}`, {
+    reply_markup: new InlineKeyboard().text(`Отправить (${users.length})`, 'bc:go').text('Отмена', 'bc:no'),
+  });
+});
+
+bot.callbackQuery('bc:no', async ctx => { pending.delete(ctx.from.id); await ctx.answerCallbackQuery('Отменено'); await ctx.editMessageText('Рассылка отменена.'); });
+
+bot.callbackQuery('bc:go', async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
+  const text = pending.get(ctx.from.id);
+  if (!text) return ctx.answerCallbackQuery('Нет сообщения: отправьте /broadcast ещё раз');
+  pending.delete(ctx.from.id);
+  await ctx.answerCallbackQuery('Отправляю…');
+  await ctx.editMessageText('Рассылка идёт…');
+  const users = await allUsers();
+  let ok = 0, gone = 0, failed = 0;
+  for (const id of users) {
+    try { await bot.api.sendMessage(id, text, { parse_mode: 'HTML' }); ok++; }
+    catch (e) {
+      const code = e?.error_code;
+      if (code === 403 || /chat not found|blocked|deactivated/i.test(String(e?.description))) { gone++; await removeUser(id).catch(() => {}); }
+      else if (code === 429) { await new Promise(r => setTimeout(r, (e.parameters?.retry_after || 3) * 1000)); try { await bot.api.sendMessage(id, text, { parse_mode: 'HTML' }); ok++; } catch { failed++; } }
+      else failed++;
+    }
+    await new Promise(r => setTimeout(r, 40)); // не больше ~25 сообщений в секунду
+  }
+  await ctx.reply(`Рассылка завершена.\nДоставлено: ${ok}\nЗаблокировали бота: ${gone}\nОшибки: ${failed}`);
+});
+
 bot.command(['start', 'help'], ctx => { const lg = userLang(ctx); return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) }); });
 bot.command(['ru', 'uz'], ctx => {
   const lg = ctx.message.text.slice(1, 3);
@@ -134,6 +202,7 @@ http.createServer(async (req, res) => {
     const last = recent.get(user.id) || 0;
     if (Date.now() - last < 3000) return json(res, 429, { ok: false, error: L(lg, 'Подождите пару секунд.', 'Bir necha soniya kuting.') });
     recent.set(user.id, Date.now());
+    addUser(user.id);
     const p = normalize(params || {});
     await sendSchedule(user.id, p);
     json(res, 200, { ok: true });
