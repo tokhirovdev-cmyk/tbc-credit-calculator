@@ -208,6 +208,7 @@ bot.on('message:text', async ctx => {
   const { params, missing } = parseMessage(ctx.message.text);
   const lg = params.lang || userLang(ctx);
   params.lang = lg;
+  langs.set(ctx.from.id, lg); // дальше (заявка, подсказки) бот говорит на том же языке
   if (missing.length === 2 && params.rate === undefined) return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
   if (missing.length) {
     return ctx.reply(L(lg, 'Не хватает: ', 'Yetishmayapti: ') + missing.map(k => MISSING[k][lg]).join(', ') + '.\n' + L(lg, 'Например: 300 млн 30% 24 мес', 'Masalan: 300 mln 30% 24 oy'));
@@ -249,6 +250,7 @@ http.createServer(async (req, res) => {
     recent.set(user.id, Date.now());
     addUser(user);
     const p = normalize(params || {});
+    langs.set(user.id, p.lang);
     if (body.includes('"lead":true')) await leadsApi.begin(user.id, user, p.lang, p, 'miniapp');
     else await sendSchedule(user.id, p, 'miniapp');
     json(res, 200, { ok: true });

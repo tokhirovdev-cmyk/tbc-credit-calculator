@@ -66,7 +66,8 @@ test('заявка: данные кнопки помещаются в 64 бай�
   const { leadData } = await import('../src/leads.js');
   const p = normalize({ kind: 'sec', loan: 12e9, months: 84, rate: 27.5, type: 'dif' });
   assert.ok(Buffer.byteLength(leadData(p)) <= 64);
-  assert.match(leadData(p), /^app:sec:12000000000:84:27.5:d$/);
+  assert.match(leadData(p), /^app:sec:12000000000:84:27.5:d:ru$/);
+  assert.match(leadData({ ...p, lang: 'uz' }), /:uz$/);
 });
 
 test('статистика считается', async () => {
