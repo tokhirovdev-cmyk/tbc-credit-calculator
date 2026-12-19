@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: tbc-credit-bot
+    runtime: node
+    rootDir: bot
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: WEBAPP_URL
+        value: https://tokhirovdev-cmyk.github.io/tbc-credit-calculator/
+      - key: ALLOWED_ORIGINS
+        value: https://tokhirovdev-cmyk.github.io

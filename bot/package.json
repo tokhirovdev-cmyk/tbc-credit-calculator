@@ -1,0 +1,17 @@
+{
+  "name": "tbc-credit-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram-бот кредитного калькулятора: присылает график платежей в PDF",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "grammy": "1.35.0",
+    "pdfkit": "0.16.0"
+  }
+}
