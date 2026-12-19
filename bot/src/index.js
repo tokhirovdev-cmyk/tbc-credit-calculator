@@ -8,7 +8,7 @@ import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
-import { addUser, removeUser, allUsers, storeKind } from './store.js';
+import { addUser, removeUser, allUsers, userList, countPdf, storeKind } from './store.js';
 
 const TOKEN = process.env.BOT_TOKEN;
 if (!TOKEN) { console.error('Нет переменной окружения BOT_TOKEN'); process.exit(1); }
@@ -24,7 +24,7 @@ const bot = new Bot(TOKEN);
 const ADMINS = new Set((process.env.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean));
 
 // запоминаем каждого, кто пишет боту, чтобы потом можно было сделать рассылку
-bot.use(async (ctx, next) => { if (ctx.from?.id && !ctx.from.is_bot) addUser(ctx.from.id); await next(); });
+bot.use(async (ctx, next) => { if (ctx.from?.id && !ctx.from.is_bot) addUser(ctx.from); await next(); });
 
 const HELP = {
   ru: [
@@ -81,6 +81,7 @@ function caption(p) {
 async function sendSchedule(chatId, p) {
   const pdf = await buildPdf(p);
   await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p) });
+  countPdf(chatId);
 }
 
 // Текст рассылки об обновлении (два языка в одном сообщении)
@@ -146,6 +147,31 @@ bot.callbackQuery('bc:go', async ctx => {
   await ctx.reply(`Рассылка завершена.\nДоставлено: ${ok}\nЗаблокировали бота: ${gone}\nОшибки: ${failed}`);
 });
 
+// /users — активные пользователи: сводка, последние 30 в сообщении и полный список файлом CSV
+const tz = ts => { const d = new Date(ts + 5 * 3600e3), p = n => String(n).padStart(2, '0'); return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`; };
+const escH = s => String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+bot.command('users', async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
+  const list = await userList(), now = Date.now();
+  const act = days => list.filter(u => now - u.last < days * 864e5).length;
+  const head = [
+    `👥 <b>Пользователи / Foydalanuvchilar: ${list.length}</b>`,
+    `Активны за сутки / 1 kunda: <b>${act(1)}</b>`,
+    `За 7 дней / 7 kunda: <b>${act(7)}</b>`,
+    `За 30 дней / 30 kunda: <b>${act(30)}</b>`,
+    `PDF всего / jami: <b>${list.reduce((a, u) => a + u.pdf, 0)}</b>`,
+    storeKind === 'redis' ? '' : '⚠️ Хранилище — файл, сбрасывается при обновлении. Подключите Upstash Redis.',
+  ].filter(Boolean);
+  const rows = list.slice(0, 30).map((u, i) =>
+    `${i + 1}. ${u.username ? '@' + escH(u.username) : `<a href="tg://user?id=${u.id}">${escH(u.name || u.id)}</a>`}${u.username && u.name ? ` (${escH(u.name)})` : ''} · ${u.last ? tz(u.last) : '—'} · PDF ${u.pdf}`);
+  await ctx.reply([...head, '', rows.length ? `<b>Последние активные / Oxirgi faollar:</b>` : 'Пока никого нет. / Hozircha hech kim yo‘q.', ...rows].join('\n'), { parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+  if (list.length) {
+    const q = v => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = '\ufeff' + ['id;username;name;lang;first_seen;last_seen;pdf', ...list.map(u => [u.id, u.username ? '@' + u.username : '', u.name, u.lang, u.first ? tz(u.first) : '', u.last ? tz(u.last) : '', u.pdf].map(q).join(';'))].join('\n');
+    await ctx.replyWithDocument(new InputFile(Buffer.from(csv, 'utf8'), `users-${tz(now).slice(0, 10)}.csv`), { caption: 'Полный список (открывается в Excel) / To‘liq ro‘yxat (Excel’da ochiladi)' });
+  }
+});
+
 bot.command(['start', 'help'], ctx => { const lg = userLang(ctx); return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) }); });
 bot.command(['ru', 'uz'], ctx => {
   const lg = ctx.message.text.slice(1, 3);
@@ -202,7 +228,7 @@ http.createServer(async (req, res) => {
     const last = recent.get(user.id) || 0;
     if (Date.now() - last < 3000) return json(res, 429, { ok: false, error: L(lg, 'Подождите пару секунд.', 'Bir necha soniya kuting.') });
     recent.set(user.id, Date.now());
-    addUser(user.id);
+    addUser(user);
     const p = normalize(params || {});
     await sendSchedule(user.id, p);
     json(res, 200, { ok: true });
