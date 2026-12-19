@@ -73,9 +73,10 @@ test('статистика считается', async () => {
   const { buildStats } = await import('../src/stats.js');
   const now = Date.now();
   const events = [{ t: now, kind: 'unsec', loan: 300e6, months: 24, rate: 30, src: 'chat', lang: 'ru' }, { t: now - 2 * 864e5, kind: 'sec', loan: 2e9, months: 60, rate: 22, src: 'miniapp', lang: 'uz', type: 'dif' }];
-  const leads = [{ t: now, calc: { kind: 'unsec' } }];
+  const leads = [{ t: now, calc: { kind: 'unsec' } , region: 'sam' }];
   const users = [{ first: now, last: now }];
   const txt = buildStats({ events, leads, users, now });
   assert.match(txt, /Всё время: 2 · 1 · 50%/);
   assert.match(txt, /мини-приложение 1 · чат 1/);
+  assert.match(txt, /Самаркандская обл\.: 1 \/ 1/);
 });

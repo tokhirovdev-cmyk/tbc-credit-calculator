@@ -1,5 +1,6 @@
 // Статистика для /stats: расчёты (PDF), заявки, пользователи, продукты, суммы и сроки.
 import { KINDS } from './calc.js';
+import { REGIONS } from './leads.js';
 
 const DAY = 864e5;
 const fmtM = v => (v >= 1e9 ? `${Math.round(v / 1e8) / 10} млрд` : `${Math.round(v / 1e6)} млн`);
@@ -30,6 +31,14 @@ export function buildStats({ events, leads, users, now = Date.now() }) {
     const loans = e.map(x => x.loan), months = e.map(x => x.months);
     out.push(`${KINDS[k].name.ru}: ${e.length} (${pct(e.length, last30.length)}) / ${l.length}` +
       (e.length ? `\n   медиана суммы ${fmtM(median(loans))}, средний срок ${Math.round(months.reduce((a, b) => a + b, 0) / months.length)} мес., ставка ${Math.round(e.reduce((a, b) => a + b.rate, 0) / e.length * 10) / 10}%` : ''));
+  }
+
+  if (leads.length) {
+    const cnt = REGIONS.map(([c, ru]) => [ru, leads30.filter(l => l.region === c).length, leads.filter(l => l.region === c).length]).filter(x => x[2]).sort((a, b) => b[2] - a[2]);
+    if (cnt.length) {
+      const mx = Math.max(...cnt.map(x => x[2]));
+      out.push('', '<b>Заявки по регионам (30 дней / всего)</b>', ...cnt.map(([n, a, b]) => `${n}: ${a} / ${b} ${bar(b, mx)}`));
+    }
   }
 
   if (last30.length) {

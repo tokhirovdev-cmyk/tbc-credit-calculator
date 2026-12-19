@@ -1,4 +1,4 @@
-// Заявки: телефон → имя → компания → ИНН (можно пропустить) → подтверждение → в группу менеджеров.
+// Заявки: телефон → имя → компания → регион → ИНН (можно пропустить) → подтверждение → в группу менеджеров.
 import { InlineKeyboard, Keyboard } from 'grammy';
 import { KINDS, L, money, term, rateStr, summary, normalize } from './calc.js';
 import { saveLead } from './store.js';
@@ -10,7 +10,21 @@ const tz = ts => { const d = new Date(ts + 5 * 3600e3), p = n => String(n).padSt
 export const leadData = p => `app:${p.kind}:${p.loan}:${p.months}:${p.rate}:${p.type === 'dif' ? 'd' : 'a'}`;
 export const leadButton = (p, lg) => new InlineKeyboard().text(L(lg, '📝 Оставить заявку', '📝 Ariza qoldirish'), leadData(p));
 
+// Регионы: 12 областей, г. Ташкент и Республика Каракалпакстан
+export const REGIONS = [
+  ['tsh', 'г. Ташкент', 'Toshkent shahri'], ['tshv', 'Ташкентская обл.', 'Toshkent viloyati'],
+  ['and', 'Андижанская обл.', 'Andijon viloyati'], ['bux', 'Бухарская обл.', 'Buxoro viloyati'],
+  ['far', 'Ферганская обл.', 'Farg‘ona viloyati'], ['jiz', 'Джизакская обл.', 'Jizzax viloyati'],
+  ['xor', 'Хорезмская обл.', 'Xorazm viloyati'], ['nam', 'Наманганская обл.', 'Namangan viloyati'],
+  ['nav', 'Навоийская обл.', 'Navoiy viloyati'], ['qash', 'Кашкадарьинская обл.', 'Qashqadaryo viloyati'],
+  ['sam', 'Самаркандская обл.', 'Samarqand viloyati'], ['sir', 'Сырдарьинская обл.', 'Sirdaryo viloyati'],
+  ['sur', 'Сурхандарьинская обл.', 'Surxondaryo viloyati'], ['qqr', 'Респ. Каракалпакстан', 'Qoraqalpog‘iston Resp.'],
+];
+export const regionName = (code, lg) => { const x = REGIONS.find(r => r[0] === code); return x ? x[lg === 'uz' ? 2 : 1] : '—'; };
+const regionKb = lg => { const kb = new InlineKeyboard(); REGIONS.forEach((x, i) => { kb.text(x[lg === 'uz' ? 2 : 1], 'reg:' + x[0]); if (i % 2) kb.row(); }); return kb; };
+
 const TXT = {
+  region: ['Где ведёте деятельность? Выберите регион.', 'Faoliyat hududingizni tanlang.'],
   phone: ['Чтобы оставить заявку, отправьте номер телефона кнопкой ниже или напишите его, например +998 90 123 45 67.\nОтменить: /cancel',
     'Ariza qoldirish uchun quyidagi tugma orqali telefon raqamingizni yuboring yoki yozing, masalan +998 90 123 45 67.\nBekor qilish: /cancel'],
   phoneBtn: ['📱 Отправить номер', '📱 Raqamni yuborish'],
@@ -55,12 +69,13 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
   const ask = async (ctx, st) => {
     if (st.step === 'name') return ctx.reply(t('name', st.lg), { reply_markup: { remove_keyboard: true } });
     if (st.step === 'company') return ctx.reply(t('company', st.lg), { reply_markup: { remove_keyboard: true } });
+    if (st.step === 'region') return ctx.reply(t('region', st.lg), { reply_markup: regionKb(st.lg) });
     if (st.step === 'inn') return ctx.reply(t('inn', st.lg), { reply_markup: new InlineKeyboard().text(t('skip', st.lg), 'lead:skip') });
     if (st.step === 'confirm') {
       const lg = st.lg;
       const lines = [`<b>${esc(t('check', lg))}</b>`, ...calcLines(st.calc, lg).map(esc),
         `${L(lg, 'Имя', 'Ism')}: ${esc(st.name)}`, `${L(lg, 'Телефон', 'Telefon')}: ${esc(st.phone)}`,
-        `${L(lg, 'Компания', 'Kompaniya')}: ${esc(st.company)}`, `${L(lg, 'ИНН', 'STIR')}: ${esc(st.inn || '—')}`];
+        `${L(lg, 'Компания', 'Kompaniya')}: ${esc(st.company)}`, `${L(lg, 'Регион', 'Hudud')}: ${esc(regionName(st.region, lg))}`, `${L(lg, 'ИНН', 'STIR')}: ${esc(st.inn || '—')}`];
       return ctx.reply(lines.join('\n'), { parse_mode: 'HTML', reply_markup: new InlineKeyboard().text(t('send', lg), 'lead:send').text(t('cancel', lg), 'lead:cancel') });
     }
   };
@@ -106,12 +121,22 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
       st.phone = '+' + (d.length === 9 ? '998' + d : d);
       st.step = st.name ? 'company' : 'name';
     } else if (st.step === 'name') { st.name = v; st.step = 'company'; }
-    else if (st.step === 'company') { st.company = v; st.step = 'inn'; }
+    else if (st.step === 'company') { st.company = v; st.step = 'region'; }
+    else if (st.step === 'region') return ask(ctx, st); // ждём нажатия кнопки региона
     else if (st.step === 'inn') {
       const d = v.replace(/\D/g, '');
       if (d.length !== 9) return ctx.reply(t('badInn', st.lg), { reply_markup: new InlineKeyboard().text(t('skip', st.lg), 'lead:skip') });
       st.inn = d; st.step = 'confirm';
     } else return next();
+    return ask(ctx, st);
+  });
+
+  bot.callbackQuery(/^reg:([a-z]+)$/, async ctx => {
+    const st = state.get(ctx.from.id);
+    await ctx.answerCallbackQuery();
+    if (!st || st.step !== 'region' || !REGIONS.some(x => x[0] === ctx.match[1])) return;
+    st.region = ctx.match[1]; st.step = 'inn';
+    await ctx.editMessageText(`${t('region', st.lg)} ✅ ${regionName(st.region, st.lg)}`).catch(() => {});
     return ask(ctx, st);
   });
 
@@ -137,7 +162,7 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
     await ctx.editMessageReplyMarkup();
     const u = ctx.from, lg = st.lg;
     try {
-      const n = await saveLead({ uid: u.id, username: u.username || '', name: st.name, phone: st.phone, company: st.company, inn: st.inn || '', lang: lg, src: st.src,
+      const n = await saveLead({ uid: u.id, username: u.username || '', name: st.name, phone: st.phone, company: st.company, region: st.region || '', inn: st.inn || '', lang: lg, src: st.src,
         calc: st.calc && { kind: st.calc.kind, loan: st.calc.loan, months: st.calc.months, rate: st.calc.rate, type: st.calc.type } });
       const who = u.username ? `@${esc(u.username)}` : `<a href="tg://user?id=${u.id}">${esc(st.name)}</a>`;
       const card = [
@@ -146,6 +171,7 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
         `Имя: ${esc(st.name)}`,
         `Телефон: ${esc(st.phone)}`,
         `Компания: ${esc(st.company)}`,
+        `Регион: ${esc(regionName(st.region, 'ru'))}`,
         `ИНН: ${esc(st.inn || '—')}`,
         `Telegram: ${who} (id ${u.id})`,
         `Язык: ${lg} · Источник: ${st.src === 'miniapp' ? 'мини-приложение' : st.src === 'site' ? 'сайт' : 'чат'} · ${tz(Date.now())}`,
