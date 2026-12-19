@@ -120,27 +120,64 @@ export async function logEvent(ev) {
   } catch (err) { console.error('Событие:', err.message); }
 }
 
+const LEAD_MAP = 'tbc-bot:leadmap'; // hash: номер заявки → JSON (заявка со статусом)
+
 /** Сохранить заявку и вернуть её номер. */
 export async function saveLead(lead) {
-  const l = { t: Date.now(), ...lead };
+  const l = { t: Date.now(), status: 'new', ...lead };
   if (storeKind === 'redis') {
     const [n] = await pipeline([['INCR', LEAD_N]]);
     l.n = n;
-    await pipeline([['LPUSH', LEADS, JSON.stringify(l)], ['LTRIM', LEADS, '0', String(MAX_EV - 1)]]);
+    await redis('HSET', LEAD_MAP, String(n), JSON.stringify(l));
   } else {
     const d = await load();
     d._leadN = (d._leadN || 0) + 1; l.n = d._leadN;
-    (d._leads ||= []).unshift(l);
+    (d._leadMap ||= {})[l.n] = l;
     await save();
   }
   return l.n;
+}
+
+export async function getLead(n) {
+  if (storeKind === 'redis') { const v = await redis('HGET', LEAD_MAP, String(n)); return v ? JSON.parse(v) : null; }
+  return (await load())._leadMap?.[n] || null;
+}
+
+/** Изменить заявку: patch — объект или функция (lead) => объект. */
+export async function updateLead(n, patch) {
+  const l = await getLead(n);
+  if (!l) return null;
+  const next = { ...l, ...(typeof patch === 'function' ? patch(l) : patch) };
+  if (storeKind === 'redis') await redis('HSET', LEAD_MAP, String(n), JSON.stringify(next));
+  else { (await load())._leadMap[n] = next; await save(); }
+  return next;
+}
+
+/** Простое хранилище настроек (время отчёта и т. п.). */
+export async function getKV(key) {
+  if (storeKind === 'redis') return redis('GET', 'tbc-bot:kv:' + key);
+  return (await load())._kv?.[key] ?? null;
+}
+export async function setKV(key, val) {
+  if (storeKind === 'redis') return redis('SET', 'tbc-bot:kv:' + key, String(val));
+  const d = await load(); (d._kv ||= {})[key] = String(val); await save();
 }
 
 export async function events() {
   if (storeKind === 'redis') return ((await redis('LRANGE', EV, '0', '-1')) || []).map(s => JSON.parse(s));
   return (await load())._ev || [];
 }
+/** Все заявки, сначала новые. Заявки из старого списка (до статусов) тоже учитываются. */
 export async function leads() {
-  if (storeKind === 'redis') return ((await redis('LRANGE', LEADS, '0', '-1')) || []).map(s => JSON.parse(s));
-  return (await load())._leads || [];
+  let map = {}, old = [];
+  if (storeKind === 'redis') {
+    const [h, l] = await pipeline([['HGETALL', LEAD_MAP], ['LRANGE', LEADS, '0', '-1']]);
+    for (let i = 0; i < (h || []).length; i += 2) map[h[i]] = JSON.parse(h[i + 1]);
+    old = (l || []).map(x => JSON.parse(x));
+  } else {
+    const d = await load();
+    map = { ...(d._leadMap || {}) }; old = d._leads || [];
+  }
+  for (const l of old) if (!map[l.n]) map[l.n] = { status: 'new', ...l };
+  return Object.values(map).sort((a, b) => b.t - a.t);
 }

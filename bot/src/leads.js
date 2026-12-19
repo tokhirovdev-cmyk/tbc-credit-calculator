@@ -1,7 +1,7 @@
 // Заявки: телефон → имя → ИП или компания → Ф.И.О. ИП / название компании → регион → ПИНФЛ (ИП) / ИНН (компания) (можно пропустить) → подтверждение → в группу менеджеров.
 import { InlineKeyboard, Keyboard } from 'grammy';
 import { KINDS, L, money, term, rateStr, summary, normalize } from './calc.js';
-import { saveLead } from './store.js';
+import { saveLead, getLead, updateLead, leads as allLeads } from './store.js';
 
 const esc = s => String(s ?? '').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 const tz = ts => { const d = new Date(ts + 5 * 3600e3), p = n => String(n).padStart(2, '0'); return `${p(d.getUTCDate())}.${p(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`; };
@@ -59,6 +59,47 @@ function calcLines(p, lg) {
   ];
 }
 
+// ---- статусы заявки в группе менеджеров ----
+export const STATUS = {
+  new: '🆕 Новая / Yangi',
+  taken: '✋ В работе / Ishda',
+  contacted: '📞 Связались / Bog‘lanildi',
+  approved: '✅ Одобрено / Ma’qullandi',
+  rejected: '❌ Отказ / Rad etildi',
+};
+const SRC = { miniapp: 'мини-приложение', site: 'сайт', chat: 'чат', command: 'чат' };
+const mgrName = u => (u.username ? '@' + u.username : [u.first_name, u.last_name].filter(Boolean).join(' ') || String(u.id));
+
+/** Текст карточки заявки для менеджеров (по сохранённой заявке). */
+export function cardText(l) {
+  const calc = l.calc ? (() => { try { return normalize({ ...l.calc, lang: 'ru' }); } catch { return null; } })() : null;
+  const who = l.username ? `@${esc(l.username)}` : `<a href="tg://user?id=${l.uid}">${esc(l.name)}</a>`;
+  const lines = [
+    `<b>Заявка / Ariza №${l.n}</b> · ${STATUS[l.status] || STATUS.new}`,
+    ...calcLines(calc, 'ru').map(esc),
+    `Имя: ${esc(l.name)}`,
+    `Телефон: ${esc(l.phone)}`,
+    `Тип: ${l.etype === 'ytt' ? 'ИП (YaTT)' : 'Компания (yuridik shaxs)'}`,
+    `${l.etype === 'ytt' ? 'ИП (Ф.И.О.)' : 'Компания'}: ${esc(l.company)}`,
+    `Регион: ${esc(regionName(l.region, 'ru'))}`,
+    `${l.etype === 'ytt' ? 'ПИНФЛ' : 'ИНН'}: ${esc(l.inn || '—')}`,
+    `Telegram: ${who} (id ${l.uid})`,
+    `Язык: ${l.lang} · Источник: ${SRC[l.src] || 'чат'} · ${tz(l.t)}`,
+  ];
+  if (l.history?.length) lines.push('', ...l.history.map(h => `${tz(h.t).slice(11)} ${STATUS[h.s].split(' / ')[0]} — ${esc(h.by)}`));
+  return lines.join('\n');
+}
+
+/** Кнопки под карточкой в зависимости от статуса. */
+export function cardKb(l) {
+  const kb = new InlineKeyboard(), b = (txt, act) => kb.text(txt, `ls:${l.n}:${act}`);
+  if (l.status === 'new') b('✋ Взять / Olish', 'taken');
+  else if (l.status === 'taken') { b('📞 Связались / Bog‘landim', 'contacted').row(); b('✅ Одобрено', 'approved'); b('❌ Отказ', 'rejected'); }
+  else if (l.status === 'contacted') { b('✅ Одобрено / Ma’qullandi', 'approved').row(); b('❌ Отказ / Rad etildi', 'rejected'); }
+  else b('↩️ Вернуть в работу / Qayta ochish', 'taken');
+  return kb;
+}
+
 /**
  * Подключает заявки к боту.
  * opts: { leadsChat, admins, userLang, onLead }
@@ -67,12 +108,13 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
   const state = new Map(); // userId → { step, lg, calc, phone, name, company, inn, src }
 
   const begin = async (chatId, from, lg, calc, src) => {
-    state.set(from.id, { step: 'phone', lg, calc, src, name: [from.first_name, from.last_name].filter(Boolean).join(' ') });
+    state.set(from.id, { step: 'phone', lg, calc, src, chat: chatId, at: Date.now(), name: [from.first_name, from.last_name].filter(Boolean).join(' ') });
     const kb = new Keyboard().requestContact(t('phoneBtn', lg)).resized().oneTime();
     await bot.api.sendMessage(chatId, [L(lg, '📝 <b>Заявка на кредит</b>', '📝 <b>Kredit uchun ariza</b>'), ...calcLines(calc, lg).map(esc), '', esc(t('phone', lg))].join('\n'), { parse_mode: 'HTML', reply_markup: kb });
   };
 
   const ask = async (ctx, st) => {
+    st.at = Date.now(); st.nudged = false;
     if (st.step === 'name') return ctx.reply(t('name', st.lg), { reply_markup: { remove_keyboard: true } });
     if (st.step === 'etype') return ctx.reply(t('etype', st.lg), { reply_markup: new InlineKeyboard().text(t('ytt', st.lg), 'et:ytt').row().text(t('firm', st.lg), 'et:firm') });
     if (st.step === 'company') return ctx.reply(t(st.etype === 'ytt' ? 'yttName' : 'company', st.lg), { reply_markup: { remove_keyboard: true } });
@@ -181,21 +223,14 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
     try {
       const n = await saveLead({ uid: u.id, username: u.username || '', name: st.name, phone: st.phone, etype: st.etype, company: st.company, region: st.region || '', inn: st.inn || '', lang: lg, src: st.src,
         calc: st.calc && { kind: st.calc.kind, loan: st.calc.loan, months: st.calc.months, rate: st.calc.rate, type: st.calc.type } });
-      const who = u.username ? `@${esc(u.username)}` : `<a href="tg://user?id=${u.id}">${esc(st.name)}</a>`;
-      const card = [
-        `🆕 <b>Новая заявка / Yangi ariza №${n}</b>`,
-        ...calcLines(st.calc, 'ru').map(esc),
-        `Имя: ${esc(st.name)}`,
-        `Телефон: ${esc(st.phone)}`,
-        `Тип: ${st.etype === 'ytt' ? 'ИП (YaTT)' : 'Компания (yuridik shaxs)'}`,
-        `${st.etype === 'ytt' ? 'ИП (Ф.И.О.)' : 'Компания'}: ${esc(st.company)}`,
-        `Регион: ${esc(regionName(st.region, 'ru'))}`,
-        `${st.etype === 'ytt' ? 'ПИНФЛ' : 'ИНН'}: ${esc(st.inn || '—')}`,
-        `Telegram: ${who} (id ${u.id})`,
-        `Язык: ${lg} · Источник: ${st.src === 'miniapp' ? 'мини-приложение' : st.src === 'site' ? 'сайт' : 'чат'} · ${tz(Date.now())}`,
-      ].join('\n');
+      const lead = await getLead(n);
       const targets = leadsChat ? [leadsChat] : [...admins];
-      for (const chat of targets) await bot.api.sendMessage(chat, card, { parse_mode: 'HTML', link_preview_options: { is_disabled: true } }).catch(e => console.error('Заявка в чат', chat, e.description || e.message));
+      const msgs = [];
+      for (const chat of targets) {
+        const m = await bot.api.sendMessage(chat, cardText(lead), { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: cardKb(lead) }).catch(e => console.error('Заявка в чат', chat, e.description || e.message));
+        if (m) msgs.push({ chat: String(chat), id: m.message_id });
+      }
+      await updateLead(n, { msgs });
       onLead?.(st);
       await ctx.reply(t('done', lg).replace('{n}', n), { reply_markup: { remove_keyboard: true } });
     } catch (e) {
@@ -204,5 +239,54 @@ export function setupLeads(bot, { leadsChat, admins, userLang, onLead }) {
     }
   });
 
-  return { begin };
+  // менеджер меняет статус кнопкой под карточкой
+  bot.callbackQuery(/^ls:(\d+):(taken|contacted|approved|rejected)$/, async ctx => {
+    const n = +ctx.match[1], s2 = ctx.match[2], chatOk = String(ctx.chat?.id) === String(leadsChat) || admins.has(String(ctx.from.id));
+    if (!chatOk) return ctx.answerCallbackQuery({ text: 'Нет доступа', show_alert: true });
+    const by = mgrName(ctx.from);
+    const l = await updateLead(n, l => ({
+      status: s2,
+      manager: s2 === 'taken' ? by : l.manager || by,
+      managerId: s2 === 'taken' ? ctx.from.id : l.managerId || ctx.from.id,
+      takenAt: s2 === 'taken' && !l.takenAt ? Date.now() : l.takenAt,
+      history: [...(l.history || []), { s: s2, by, t: Date.now() }],
+    }));
+    if (!l) return ctx.answerCallbackQuery('Заявка не найдена');
+    await ctx.answerCallbackQuery(STATUS[s2]);
+    for (const m of l.msgs || [{ chat: ctx.chat.id, id: ctx.callbackQuery.message.message_id }]) {
+      await bot.api.editMessageText(m.chat, m.id, cardText(l), { parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: cardKb(l) }).catch(() => {});
+    }
+  });
+
+  // мижоз продолжает брошенную анкету
+  bot.callbackQuery('lead:resume', async ctx => {
+    const st = state.get(ctx.from.id);
+    await ctx.answerCallbackQuery();
+    await ctx.editMessageReplyMarkup().catch(() => {});
+    if (!st) return;
+    if (st.step === 'phone') return begin(ctx.chat.id, ctx.from, st.lg, st.calc, st.src);
+    return ask(ctx, st);
+  });
+
+  /** Раз в минуту: напомнить клиенту о брошенной анкете (через 1 час) и менеджерам о не взятой заявке (через 30 минут). */
+  async function tick(now = Date.now()) {
+    for (const [uid, st] of state) {
+      if (now - st.at > 24 * 3600e3) { state.delete(uid); continue; }
+      if (!st.nudged && now - st.at > 3600e3) {
+        st.nudged = true;
+        await bot.api.sendMessage(st.chat || uid, L(st.lg, '👋 Вы не закончили заявку на кредит. Продолжим с того места, где остановились?', '👋 Kredit uchun arizangiz yakunlanmadi. To‘xtagan joydan davom ettiramizmi?'), {
+          reply_markup: new InlineKeyboard().text(L(st.lg, '▶️ Продолжить', '▶️ Davom ettirish'), 'lead:resume').text(t('cancel', st.lg), 'lead:cancel'),
+        }).catch(() => {});
+      }
+    }
+    if (!leadsChat) return;
+    for (const l of (await allLeads()).filter(l => l.status === 'new' && !l.reminded && now - l.t > 30 * 60e3 && now - l.t < 24 * 3600e3)) {
+      await updateLead(l.n, { reminded: now });
+      const m = l.msgs?.find(x => x.chat === String(leadsChat));
+      await bot.api.sendMessage(leadsChat, `⏰ Заявку №${l.n} никто не взял уже ${Math.round((now - l.t) / 60e3)} мин. / №${l.n} arizani hali hech kim olmadi.`,
+        m ? { reply_parameters: { message_id: m.id, allow_sending_without_reply: true } } : {}).catch(() => {});
+    }
+  }
+
+  return { begin, tick };
 }

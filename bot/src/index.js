@@ -8,9 +8,10 @@ import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
-import { addUser, removeUser, allUsers, userList, countPdf, storeKind, logEvent, events, leads } from './store.js';
+import { addUser, removeUser, allUsers, userList, countPdf, storeKind, logEvent, events, leads, getKV, setKV } from './store.js';
 import { setupLeads, leadButton } from './leads.js';
 import { buildStats } from './stats.js';
+import { buildReport, periodFor, dayStart } from './report.js';
 
 const TOKEN = process.env.BOT_TOKEN;
 if (!TOKEN) { console.error('Нет переменной окружения BOT_TOKEN'); process.exit(1); }
@@ -118,6 +119,37 @@ leadsApi = setupLeads(bot, { leadsChat: LEADS_CHAT, admins: ADMINS, userLang });
 
 // /chatid — узнать id группы для LEADS_CHAT_ID (добавьте бота в группу и отправьте там /chatid)
 bot.command('chatid', ctx => (isAdmin(ctx) ? ctx.reply(`Chat ID: <code>${ctx.chat.id}</code>`, { parse_mode: 'HTML' }) : undefined));
+
+// отчёт: каждый день в REPORT_TIME (по умолчанию 09:00 по Ташкенту) за вчера — в группу заявок и админам;
+// /report — в любой момент: /report (сегодня), /report вчера|kecha, /report 7; /reporttime 09:00 — сменить время
+async function reportText(arg, now = Date.now()) {
+  const [ev, ld, us] = await Promise.all([events(), leads(), userList()]);
+  return buildReport({ events: ev, leads: ld, users: us, now, ...periodFor(arg, now) });
+}
+bot.command('report', async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
+  await ctx.reply(await reportText(ctx.match), { parse_mode: 'HTML' });
+});
+bot.command('reporttime', async ctx => {
+  if (!isAdmin(ctx)) return;
+  const m = String(ctx.match || '').match(/^(\d{1,2})[:.](\d{2})$/);
+  if (!m || +m[1] > 23 || +m[2] > 59) return ctx.reply(`Сейчас отчёт приходит в ${(await getKV('reportTime')) || '09:00'}. Чтобы изменить: /reporttime 09:00`);
+  const v = `${m[1].padStart(2, '0')}:${m[2]}`;
+  await setKV('reportTime', v);
+  return ctx.reply(`Готово: ежедневный отчёт будет приходить в ${v} по Ташкенту. / Hisobot har kuni ${v} da keladi.`);
+});
+async function dailyReport(now = Date.now()) {
+  const t = new Date(now + 5 * 3600e3), hhmm = `${String(t.getUTCHours()).padStart(2, '0')}:${String(t.getUTCMinutes()).padStart(2, '0')}`;
+  const when = (await getKV('reportTime')) || process.env.REPORT_TIME || '09:00';
+  const today = String(dayStart(now));
+  if (hhmm < when || (await getKV('reportSent')) === today) return;
+  await setKV('reportSent', today);
+  const text = await reportText('вчера', now);
+  const targets = new Set([...(LEADS_CHAT ? [LEADS_CHAT] : []), ...ADMINS]);
+  for (const chat of targets) await bot.api.sendMessage(chat, text, { parse_mode: 'HTML' }).catch(e => console.error('Отчёт', chat, e.description || e.message));
+}
+// раз в минуту: напоминания по заявкам и ежедневный отчёт (сервер не спит благодаря пингу каждые 5 минут)
+setInterval(() => { leadsApi.tick().catch(e => console.error('tick', e)); dailyReport().catch(e => console.error('report', e)); }, 60e3);
 
 // /stats — статистика для администратора
 bot.command('stats', async ctx => {

@@ -81,3 +81,31 @@ test('статистика считается', async () => {
   assert.match(txt, /мини-приложение 1 · чат 1/);
   assert.match(txt, /Самаркандская обл\.: 1 \/ 1/);
 });
+
+test('отчёт и периоды', async () => {
+  const { buildReport, periodFor, dayStart } = await import('../src/report.js');
+  const now = Date.now();
+  const y = periodFor('вчера', now);
+  assert.equal(y.to, dayStart(now));
+  assert.equal(y.to - y.from, 864e5);
+  assert.equal(periodFor('7', now).from, now - 7 * 864e5);
+  const p = periodFor('', now);
+  const leads = [
+    { n: 1, t: now, calc: { kind: 'sec' }, region: 'tsh', status: 'approved', manager: '@m', takenAt: now, history: [{ s: 'taken', by: '@m', t: now }, { s: 'approved', by: '@m', t: now }] },
+    { n: 2, t: now, calc: { kind: 'unsec' }, region: 'sam', status: 'new', name: 'Ali', phone: '+998' },
+  ];
+  const txt = buildReport({ events: [{ t: now, kind: 'sec', src: 'chat' }], leads, users: [{ first: now, last: now }], ...p, now });
+  assert.match(txt, /Заявки \/ Arizalar: <b>2<\/b>/);
+  assert.match(txt, /@m: 1 · 0 · 1 · 0/);
+  assert.match(txt, /№2/);
+});
+
+test('статусы заявки: карточка и кнопки', async () => {
+  const { cardText, cardKb } = await import('../src/leads.js');
+  const l = { n: 5, t: Date.now(), status: 'new', name: 'Ali', phone: '+998', calc: { kind: 'unsec', loan: 1e8, months: 24, rate: 30, type: 'ann' } };
+  assert.match(JSON.stringify(cardKb(l)), /ls:5:taken/);
+  const done = { ...l, status: 'rejected', manager: '@m', history: [{ s: 'rejected', by: '@m', t: Date.now() }] };
+  assert.match(cardText(done), /@m/);
+  assert.match(JSON.stringify(cardKb(done)), /ls:5:taken/);
+  assert.doesNotMatch(JSON.stringify(cardKb(done)), /approved/);
+});
