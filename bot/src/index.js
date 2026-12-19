@@ -23,26 +23,30 @@ const bot = new Bot(TOKEN);
 
 const HELP = {
   ru: [
-    'Напишите сумму, ставку и срок, и я пришлю график платежей в PDF. Например:',
+    'Калькулятор бизнес-кредитов TBC Bank. Напишите сумму и срок, а ставку при желании, и я пришлю график платежей в PDF.',
     '',
-    '• 100 млн 24% 36 мес',
-    '• 50 000 000 26% 3 года дифф',
-    '• авто 300 млн взнос 30% 24% 4 года',
-    '• ипотека 800 млн взнос 25% 18% 15 лет',
+    'TBC Бизнес без залога: от 10 до 600 млн сум, 29–38%, от 3 до 36 месяцев.',
+    'TBC Бизнес под залог: до 12 млрд сум, 22–28%, до 84 месяцев.',
     '',
-    '«дифф» — дифференцированный платёж, без него считается аннуитетный.',
-    'Или откройте калькулятор кнопкой ниже.',
+    'Например:',
+    '• 300 млн 30% 24 мес',
+    '• без залога 100 млн 12 мес',
+    '• залог 2 млрд 24% 5 лет дифф',
+    '',
+    'Без ставки возьму минимальную по продукту. «дифф» — дифференцированный платёж. Или откройте калькулятор кнопкой ниже.',
   ].join('\n'),
   uz: [
-    'Summa, stavka va muddatni yozing, men to‘lovlar jadvalini PDF formatida yuboraman. Masalan:',
+    'TBC Bank biznes kreditlari kalkulyatori. Summa va muddatni, xohlasangiz stavkani yozing, men to‘lovlar jadvalini PDF formatida yuboraman.',
     '',
-    '• 100 mln 24% 36 oy',
-    '• 50 000 000 26% 3 yil diff',
-    '• avto 300 mln vznos 30% 24% 4 yil',
-    '• ipoteka 800 mln vznos 25% 18% 15 yil',
+    'TBC Biznes ta’minotsiz: 10 mln dan 600 mln so‘mgacha, 29–38%, 3 oydan 36 oygacha.',
+    'TBC Biznes garovli: 12 mlrd so‘mgacha, 22–28%, 84 oygacha.',
     '',
-    '«diff» — differensial to‘lov, usiz annuitet hisoblanadi.',
-    'Yoki quyidagi tugma orqali kalkulyatorni oching.',
+    'Masalan:',
+    '• 300 mln 30% 24 oy',
+    '• ta’minotsiz 100 mln 12 oy',
+    '• garov 2 mlrd 24% 5 yil diff',
+    '',
+    'Stavka yozilmasa, mahsulotning eng past stavkasi olinadi. «diff» — differensial to‘lov. Yoki quyidagi tugma orqali kalkulyatorni oching.',
   ].join('\n'),
 };
 const MISSING = {
@@ -91,9 +95,9 @@ bot.on('message:text', async ctx => {
   const { params, missing } = parseMessage(ctx.message.text);
   const lg = params.lang || userLang(ctx);
   params.lang = lg;
-  if (missing.length === 3) return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
+  if (missing.length === 2 && params.rate === undefined) return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
   if (missing.length) {
-    return ctx.reply(L(lg, 'Не хватает: ', 'Yetishmayapti: ') + missing.map(k => MISSING[k][lg]).join(', ') + '.\n' + L(lg, 'Например: 100 млн 24% 36 мес', 'Masalan: 100 mln 24% 36 oy'));
+    return ctx.reply(L(lg, 'Не хватает: ', 'Yetishmayapti: ') + missing.map(k => MISSING[k][lg]).join(', ') + '.\n' + L(lg, 'Например: 300 млн 30% 24 мес', 'Masalan: 300 mln 30% 24 oy'));
   }
   let p;
   try { p = normalize(params); } catch (e) { return ctx.reply(e.message); }

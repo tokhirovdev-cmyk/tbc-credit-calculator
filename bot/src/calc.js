@@ -1,8 +1,7 @@
 // Расчёт графика платежей: те же формулы, что на сайте.
 export const KINDS = {
-  cons: { name: { ru: 'Потребительский кредит', uz: 'Iste’mol krediti' }, max: 12e9 },
-  auto: { name: { ru: 'Автокредит', uz: 'Avtokredit' }, price: { ru: 'Стоимость автомобиля', uz: 'Avtomobil narxi' }, max: 5e9 },
-  mort: { name: { ru: 'Ипотека', uz: 'Ipoteka' }, price: { ru: 'Стоимость жилья', uz: 'Uy-joy narxi' }, max: 20e9 },
+  unsec: { name: { ru: 'TBC Бизнес без залога', uz: 'TBC Biznes ta’minotsiz' }, min: 10e6, max: 600e6, minM: 3, maxM: 36, rMin: 29, rMax: 38 },
+  sec: { name: { ru: 'TBC Бизнес под залог', uz: 'TBC Biznes garovli' }, min: 10e6, max: 12e9, minM: 3, maxM: 84, rMin: 22, rMax: 28 },
 };
 
 /** Выбор строки по языку: L(lang, 'по-русски', 'o‘zbekcha'). */
@@ -44,32 +43,31 @@ export function schedule({ loan, months, rate, type = 'ann', extra = 0, mode = '
   return rows;
 }
 
-/** Проверяет и дополняет параметры; бросает Error с понятным текстом. */
+/**
+ * Проверяет и дополняет параметры; бросает Error с понятным текстом.
+ * Продукт без явного выбора: под залог, если сумма или срок выходят за лимиты кредита без залога.
+ * Ставка без явного указания — минимальная по продукту.
+ */
 export function normalize(p) {
-  const kind = KINDS[p.kind] ? p.kind : 'cons';
-  const num = (v, def = 0) => (Number.isFinite(+v) ? +v : def);
   const lang = p.lang === 'uz' ? 'uz' : 'ru';
+  const num = (v, def = 0) => (v !== undefined && v !== null && v !== '' && Number.isFinite(+v) ? +v : def);
+  const loan = Math.round(num(p.loan ?? p.amt));
+  const months = Math.round(num(p.months ?? p.m));
+  let kind = KINDS[p.kind] ? p.kind : (loan > KINDS.unsec.max || months > KINDS.unsec.maxM ? 'sec' : 'unsec');
+  const k = KINDS[kind];
   const out = {
-    lang,
-    kind,
-    months: Math.round(num(p.months ?? p.m)),
-    rate: num(p.rate),
+    lang, kind, loan, months,
+    rate: num(p.rate, k.rMin),
     type: p.type === 'dif' ? 'dif' : 'ann',
     extra: Math.max(0, num(p.extra)),
     mode: p.mode === 'pay' ? 'pay' : 'term',
     start: /^\d{4}-\d{2}-\d{2}$/.test(p.start || '') ? p.start : nextMonth(),
   };
-  if (kind !== 'cons' && num(p.price) > 0) {
-    out.price = num(p.price);
-    out.dp = Math.min(90, Math.max(0, num(p.dp)));
-    out.loan = Math.round(out.price * (1 - out.dp / 100));
-  } else {
-    out.loan = Math.round(num(p.loan ?? p.amt));
-  }
-  if (!(out.loan > 0)) throw new Error(L(lang, 'Не указана сумма кредита.', 'Kredit summasi ko‘rsatilmagan.'));
-  if (out.loan > 50e9) throw new Error(L(lang, 'Сумма слишком большая.', 'Summa juda katta.'));
-  if (!(out.months >= 1 && out.months <= 600)) throw new Error(L(lang, 'Срок должен быть от 1 до 600 месяцев.', 'Muddat 1 oydan 600 oygacha bo‘lishi kerak.'));
-  if (!(out.rate >= 0 && out.rate <= 200)) throw new Error(L(lang, 'Ставка должна быть от 0 до 200%.', 'Stavka 0 dan 200% gacha bo‘lishi kerak.'));
+  const nm = k.name[lang], sh = v => (v >= 1e9 ? `${v / 1e9} ${L(lang, 'млрд', 'mlrd')}` : `${v / 1e6} ${L(lang, 'млн', 'mln')}`);
+  if (!(loan > 0)) throw new Error(L(lang, 'Не указана сумма кредита.', 'Kredit summasi ko‘rsatilmagan.'));
+  if (loan < k.min || loan > k.max) throw new Error(L(lang, `${nm}: сумма от ${sh(k.min)} до ${sh(k.max)} сум.`, `${nm}: summa ${sh(k.min)} dan ${sh(k.max)} so‘mgacha.`));
+  if (months < k.minM || months > k.maxM) throw new Error(L(lang, `${nm}: срок от ${k.minM} до ${k.maxM} месяцев.`, `${nm}: muddat ${k.minM} oydan ${k.maxM} oygacha.`));
+  if (out.rate < k.rMin || out.rate > k.rMax) throw new Error(L(lang, `${nm}: ставка от ${k.rMin} до ${k.rMax}% годовых.`, `${nm}: stavka yillik ${k.rMin}–${k.rMax}%.`));
   return out;
 }
 

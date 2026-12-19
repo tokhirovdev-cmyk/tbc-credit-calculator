@@ -7,23 +7,32 @@ import { checkInitData } from '../src/telegram-auth.js';
 import { buildPdf } from '../src/pdf.js';
 
 test('разбор сообщений', () => {
-  assert.deepEqual(parseMessage('100 млн 24% 36 мес').params, { kind: 'cons', lang: 'ru', rate: 24, months: 36, loan: 100e6 });
-  assert.equal(parseMessage('50 000 000 26% 3 года').params.loan, 50e6);
-  assert.equal(parseMessage('500 млн 22,5% 24').params.months, 24);
-  const m = parseMessage('ипотека 800 млн взнос 25% 18% 15 лет дифф').params;
-  assert.deepEqual([m.kind, m.price, m.dp, m.rate, m.months, m.type], ['mort', 800e6, 25, 18, 180, 'dif']);
-  assert.deepEqual(parseMessage('привет').missing.length, 3);
+  assert.deepEqual(parseMessage('300 млн 30% 24 мес').params, { lang: 'ru', rate: 30, months: 24, loan: 300e6 });
+  assert.equal(parseMessage('50 000 000 30%, 3 года').params.loan, 50e6);
+  assert.equal(parseMessage('500 млн 30,5% 24').params.months, 24);
+  assert.equal(parseMessage('без залога 100 млн 12 мес').params.kind, 'unsec');
+  const m = parseMessage('залог 2 млрд 24% 5 лет дифф').params;
+  assert.deepEqual([m.kind, m.loan, m.rate, m.months, m.type], ['sec', 2e9, 24, 60, 'dif']);
+  assert.deepEqual(parseMessage('привет').missing, ['amount', 'term']);
+});
+
+test('выбор продукта и лимиты', () => {
+  assert.equal(normalize({ loan: 300e6, months: 24 }).kind, 'unsec');
+  assert.equal(normalize({ loan: 300e6, months: 24 }).rate, 29);
+  assert.equal(normalize({ loan: 2e9, months: 60 }).kind, 'sec');
+  assert.equal(normalize({ loan: 2e9, months: 60 }).rate, 22);
+  assert.throws(() => normalize({ kind: 'unsec', loan: 700e6, months: 12 }), /600 млн/);
+  assert.throws(() => normalize({ kind: 'sec', loan: 1e9, months: 90 }), /84/);
+  assert.throws(() => normalize({ kind: 'unsec', loan: 100e6, months: 12, rate: 20 }), /29 до 38/);
+  assert.throws(() => normalize({ loan: 13e9, months: 12 }), /12 млрд/);
 });
 
 test('аннуитет совпадает со стандартной формулой', () => {
-  const s = summary(normalize({ loan: 100e6, months: 36, rate: 26 }));
-  assert.equal(Math.round(s.first.reg), 4029062);
+  const s = summary(normalize({ kind: 'unsec', loan: 100e6, months: 36, rate: 30 }));
+  const i = 30 / 1200, A = 100e6 * i / (1 - (1 + i) ** -36);
+  assert.equal(Math.round(s.first.reg), Math.round(A));
   assert.equal(s.rows.length, 36);
   assert.equal(s.last.bal, 0);
-});
-
-test('взнос уменьшает сумму кредита', () => {
-  assert.equal(normalize({ kind: 'mort', price: 800e6, dp: 25, months: 180, rate: 18 }).loan, 600e6);
 });
 
 test('проверка initData', () => {
@@ -37,15 +46,16 @@ test('проверка initData', () => {
 });
 
 test('PDF создаётся', async () => {
-  const buf = await buildPdf(normalize({ loan: 50e6, months: 12, rate: 24 }));
+  const buf = await buildPdf(normalize({ loan: 50e6, months: 12, rate: 30 }));
   assert.equal(buf.subarray(0, 4).toString(), '%PDF');
 });
 
 test('узбекский: язык сообщения и PDF', async () => {
-  const { params, missing } = parseMessage('avto 300 mln vznos 30% 24 foiz 4 yil');
+  const { params, missing } = parseMessage('garov 2 mlrd 24 foiz 5 yil');
   assert.equal(params.lang, 'uz');
+  assert.equal(params.kind, 'sec');
   assert.equal(missing.length, 0);
-  assert.equal(parseMessage('100 млн 24% 36 мес').params.lang, 'ru');
+  assert.equal(parseMessage('300 млн 30% 24 мес').params.lang, 'ru');
   const p = normalize(params);
   assert.equal(p.lang, 'uz');
   const buf = await buildPdf(p);
