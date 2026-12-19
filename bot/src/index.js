@@ -4,7 +4,7 @@
 import http from 'node:http';
 import { Bot, InputFile, InlineKeyboard, webhookCallback } from 'grammy';
 import { createHash } from 'node:crypto';
-import { normalize, summary, money, term, rateStr, KINDS } from './calc.js';
+import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
@@ -21,26 +21,51 @@ const HOOK_PATH = '/tg/' + createHash('sha256').update(TOKEN).digest('hex').slic
 
 const bot = new Bot(TOKEN);
 
-const HELP = [
-  'Напишите сумму, ставку и срок, и я пришлю график платежей в PDF. Например:',
-  '',
-  '• 100 млн 24% 36 мес',
-  '• 50 000 000 26% 3 года дифф',
-  '• авто 300 млн взнос 30% 24% 4 года',
-  '• ипотека 800 млн взнос 25% 18% 15 лет',
-  '',
-  '«дифф» — дифференцированный платёж, без него считается аннуитетный.',
-  'Или откройте калькулятор кнопкой ниже.',
-].join('\n');
-const appButton = () => new InlineKeyboard().webApp('Открыть калькулятор', WEBAPP_URL);
+const HELP = {
+  ru: [
+    'Напишите сумму, ставку и срок, и я пришлю график платежей в PDF. Например:',
+    '',
+    '• 100 млн 24% 36 мес',
+    '• 50 000 000 26% 3 года дифф',
+    '• авто 300 млн взнос 30% 24% 4 года',
+    '• ипотека 800 млн взнос 25% 18% 15 лет',
+    '',
+    '«дифф» — дифференцированный платёж, без него считается аннуитетный.',
+    'Или откройте калькулятор кнопкой ниже.',
+  ].join('\n'),
+  uz: [
+    'Summa, stavka va muddatni yozing, men to‘lovlar jadvalini PDF formatida yuboraman. Masalan:',
+    '',
+    '• 100 mln 24% 36 oy',
+    '• 50 000 000 26% 3 yil diff',
+    '• avto 300 mln vznos 30% 24% 4 yil',
+    '• ipoteka 800 mln vznos 25% 18% 15 yil',
+    '',
+    '«diff» — differensial to‘lov, usiz annuitet hisoblanadi.',
+    'Yoki quyidagi tugma orqali kalkulyatorni oching.',
+  ].join('\n'),
+};
+const MISSING = {
+  amount: { ru: 'сумму', uz: 'summa' },
+  rate: { ru: 'ставку в %', uz: 'stavka (%)' },
+  term: { ru: 'срок', uz: 'muddat' },
+};
+
+// язык пользователя: выбранный командой /ru или /uz, иначе язык Telegram
+const langs = new Map();
+const userLang = ctx => langs.get(ctx.from?.id) || (String(ctx.from?.language_code || '').startsWith('uz') ? 'uz' : 'ru');
+
+const keyboard = lang => new InlineKeyboard()
+  .webApp(L(lang, 'Открыть калькулятор', 'Kalkulyatorni ochish'), WEBAPP_URL).row()
+  .text('Русский', 'lang:ru').text('O‘zbekcha', 'lang:uz');
 
 function caption(p) {
-  const s = summary(p);
+  const s = summary(p), lg = p.lang;
   return [
-    `${KINDS[p.kind].name}: ${money(p.loan)}, ${rateStr(p.rate)}, ${term(s.rows.length)}`,
-    `${p.type === 'ann' ? 'Ежемесячный платёж' : 'Первый платёж'}: ${money(s.first.reg)}`,
-    `Переплата: ${money(s.interest)}`,
-    `Всего выплат: ${money(s.total)}`,
+    `${KINDS[p.kind].name[lg]}: ${money(p.loan, lg)}, ${rateStr(p.rate)}, ${term(s.rows.length, lg)}`,
+    `${p.type === 'ann' ? L(lg, 'Ежемесячный платёж', 'Oylik to‘lov') : L(lg, 'Первый платёж', 'Birinchi to‘lov')}: ${money(s.first.reg, lg)}`,
+    `${L(lg, 'Переплата', 'Ortiqcha to‘lov')}: ${money(s.interest, lg)}`,
+    `${L(lg, 'Всего выплат', 'Jami to‘lovlar')}: ${money(s.total, lg)}`,
   ].join('\n');
 }
 
@@ -49,12 +74,27 @@ async function sendSchedule(chatId, p) {
   await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p) });
 }
 
-bot.command(['start', 'help'], ctx => ctx.reply(HELP, { reply_markup: appButton() }));
+bot.command(['start', 'help'], ctx => { const lg = userLang(ctx); return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) }); });
+bot.command(['ru', 'uz'], ctx => {
+  const lg = ctx.message.text.slice(1, 3);
+  langs.set(ctx.from.id, lg);
+  return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
+});
+bot.callbackQuery(/^lang:(ru|uz)$/, async ctx => {
+  const lg = ctx.match[1];
+  langs.set(ctx.from.id, lg);
+  await ctx.answerCallbackQuery(L(lg, 'Язык: русский', 'Til: o‘zbekcha'));
+  await ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
+});
 
 bot.on('message:text', async ctx => {
   const { params, missing } = parseMessage(ctx.message.text);
-  if (missing.length === 3) return ctx.reply(HELP, { reply_markup: appButton() });
-  if (missing.length) return ctx.reply(`Не хватает: ${missing.join(', ')}.\nНапример: 100 млн 24% 36 мес`);
+  const lg = params.lang || userLang(ctx);
+  params.lang = lg;
+  if (missing.length === 3) return ctx.reply(HELP[lg], { reply_markup: keyboard(lg) });
+  if (missing.length) {
+    return ctx.reply(L(lg, 'Не хватает: ', 'Yetishmayapti: ') + missing.map(k => MISSING[k][lg]).join(', ') + '.\n' + L(lg, 'Например: 100 млн 24% 36 мес', 'Masalan: 100 mln 24% 36 oy'));
+  }
   let p;
   try { p = normalize(params); } catch (e) { return ctx.reply(e.message); }
   await ctx.replyWithChatAction('upload_document');
@@ -85,17 +125,20 @@ http.createServer(async (req, res) => {
   try {
     const { initData, params } = JSON.parse(body || '{}');
     const user = checkInitData(initData, TOKEN);
-    if (!user?.id) return json(res, 401, { ok: false, error: 'Откройте калькулятор из бота в Telegram.' });
+    const lg = params?.lang === 'uz' ? 'uz' : 'ru';
+    if (!user?.id) return json(res, 401, { ok: false, error: L(lg, 'Откройте калькулятор из бота в Telegram.', 'Kalkulyatorni Telegram’dagi botdan oching.') });
     const last = recent.get(user.id) || 0;
-    if (Date.now() - last < 3000) return json(res, 429, { ok: false, error: 'Подождите пару секунд.' });
+    if (Date.now() - last < 3000) return json(res, 429, { ok: false, error: L(lg, 'Подождите пару секунд.', 'Bir necha soniya kuting.') });
     recent.set(user.id, Date.now());
     const p = normalize(params || {});
     await sendSchedule(user.id, p);
     json(res, 200, { ok: true });
   } catch (e) {
     console.error('Ошибка /api/pdf:', e);
+    const lg = /"lang"\s*:\s*"uz"/.test(body) ? 'uz' : 'ru';
     const msg = /chat not found|bot was blocked|Forbidden/i.test(String(e?.description || e?.message))
-      ? 'Сначала нажмите «Старт» в чате с ботом.' : (e instanceof Error && e.message.length < 80 ? e.message : 'Не удалось отправить PDF.');
+      ? L(lg, 'Сначала нажмите «Старт» в чате с ботом.', 'Avval bot bilan chatda «Start» tugmasini bosing.')
+      : (e instanceof Error && e.message.length < 80 ? e.message : L(lg, 'Не удалось отправить PDF.', 'PDF yuborib bo‘lmadi.'));
     json(res, 400, { ok: false, error: msg });
   }
 }).listen(PORT, () => console.log(`HTTP на порту ${PORT}`));

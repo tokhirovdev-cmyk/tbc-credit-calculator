@@ -7,7 +7,7 @@ import { checkInitData } from '../src/telegram-auth.js';
 import { buildPdf } from '../src/pdf.js';
 
 test('разбор сообщений', () => {
-  assert.deepEqual(parseMessage('100 млн 24% 36 мес').params, { kind: 'cons', rate: 24, months: 36, loan: 100e6 });
+  assert.deepEqual(parseMessage('100 млн 24% 36 мес').params, { kind: 'cons', lang: 'ru', rate: 24, months: 36, loan: 100e6 });
   assert.equal(parseMessage('50 000 000 26% 3 года').params.loan, 50e6);
   assert.equal(parseMessage('500 млн 22,5% 24').params.months, 24);
   const m = parseMessage('ипотека 800 млн взнос 25% 18% 15 лет дифф').params;
@@ -38,5 +38,16 @@ test('проверка initData', () => {
 
 test('PDF создаётся', async () => {
   const buf = await buildPdf(normalize({ loan: 50e6, months: 12, rate: 24 }));
+  assert.equal(buf.subarray(0, 4).toString(), '%PDF');
+});
+
+test('узбекский: язык сообщения и PDF', async () => {
+  const { params, missing } = parseMessage('avto 300 mln vznos 30% 24 foiz 4 yil');
+  assert.equal(params.lang, 'uz');
+  assert.equal(missing.length, 0);
+  assert.equal(parseMessage('100 млн 24% 36 мес').params.lang, 'ru');
+  const p = normalize(params);
+  assert.equal(p.lang, 'uz');
+  const buf = await buildPdf(p);
   assert.equal(buf.subarray(0, 4).toString(), '%PDF');
 });

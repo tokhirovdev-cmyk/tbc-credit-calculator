@@ -38,9 +38,14 @@ export function parseMessage(text) {
   else p.loan = p.amount;
   delete p.amount;
 
+  // язык сообщения: кириллица — русский, узбекские слова латиницей — узбекский
+  const raw = String(text);
+  if (/[а-яё]/i.test(raw)) p.lang = 'ru';
+  else if (/\b(mln|mlrd|million|milliard|foiz|oy|yil|so['‘’`]?m|ming|ipoteka|avto|iste|vznos|boshlang)/i.test(raw)) p.lang = 'uz';
+
   const missing = [];
-  if (!(p.loan > 0 || p.price > 0)) missing.push('сумму');
-  if (p.rate === undefined) missing.push('ставку в %');
-  if (!p.months) missing.push('срок');
+  if (!(p.loan > 0 || p.price > 0)) missing.push('amount');
+  if (p.rate === undefined) missing.push('rate');
+  if (!p.months) missing.push('term');
   return { params: p, missing };
 }

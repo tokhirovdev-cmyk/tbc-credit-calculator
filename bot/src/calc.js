@@ -1,9 +1,12 @@
 // Расчёт графика платежей: те же формулы, что на сайте.
 export const KINDS = {
-  cons: { name: 'Потребительский кредит', max: 12e9 },
-  auto: { name: 'Автокредит', price: 'Стоимость автомобиля', max: 5e9 },
-  mort: { name: 'Ипотека', price: 'Стоимость жилья', max: 20e9 },
+  cons: { name: { ru: 'Потребительский кредит', uz: 'Iste’mol krediti' }, max: 12e9 },
+  auto: { name: { ru: 'Автокредит', uz: 'Avtokredit' }, price: { ru: 'Стоимость автомобиля', uz: 'Avtomobil narxi' }, max: 5e9 },
+  mort: { name: { ru: 'Ипотека', uz: 'Ipoteka' }, price: { ru: 'Стоимость жилья', uz: 'Uy-joy narxi' }, max: 20e9 },
 };
+
+/** Выбор строки по языку: L(lang, 'по-русски', 'o‘zbekcha'). */
+export const L = (lang, ru, uz) => (lang === 'uz' ? uz : ru);
 
 const pad = n => String(n).padStart(2, '0');
 
@@ -45,7 +48,9 @@ export function schedule({ loan, months, rate, type = 'ann', extra = 0, mode = '
 export function normalize(p) {
   const kind = KINDS[p.kind] ? p.kind : 'cons';
   const num = (v, def = 0) => (Number.isFinite(+v) ? +v : def);
+  const lang = p.lang === 'uz' ? 'uz' : 'ru';
   const out = {
+    lang,
     kind,
     months: Math.round(num(p.months ?? p.m)),
     rate: num(p.rate),
@@ -61,10 +66,10 @@ export function normalize(p) {
   } else {
     out.loan = Math.round(num(p.loan ?? p.amt));
   }
-  if (!(out.loan > 0)) throw new Error('Не указана сумма кредита.');
-  if (out.loan > 50e9) throw new Error('Сумма слишком большая.');
-  if (!(out.months >= 1 && out.months <= 600)) throw new Error('Срок должен быть от 1 до 600 месяцев.');
-  if (!(out.rate >= 0 && out.rate <= 200)) throw new Error('Ставка должна быть от 0 до 200%.');
+  if (!(out.loan > 0)) throw new Error(L(lang, 'Не указана сумма кредита.', 'Kredit summasi ko‘rsatilmagan.'));
+  if (out.loan > 50e9) throw new Error(L(lang, 'Сумма слишком большая.', 'Summa juda katta.'));
+  if (!(out.months >= 1 && out.months <= 600)) throw new Error(L(lang, 'Срок должен быть от 1 до 600 месяцев.', 'Muddat 1 oydan 600 oygacha bo‘lishi kerak.'));
+  if (!(out.rate >= 0 && out.rate <= 200)) throw new Error(L(lang, 'Ставка должна быть от 0 до 200%.', 'Stavka 0 dan 200% gacha bo‘lishi kerak.'));
   return out;
 }
 
@@ -75,11 +80,11 @@ export function summary(p) {
 }
 
 const nf = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 0 });
-export const money = v => nf.format(Math.round(v)).replace(/[\u00a0\u202f]/g, ' ') + ' сум';
+export const money = (v, lang) => nf.format(Math.round(v)).replace(/[\u00a0\u202f]/g, ' ') + L(lang, ' сум', ' so‘m');
 export const dstr = d => `${pad(d.getUTCDate())}.${pad(d.getUTCMonth() + 1)}.${d.getUTCFullYear()}`;
 const pl = (n, f) => { const a = n % 100, b = n % 10; return f[a > 10 && a < 20 ? 2 : b === 1 ? 0 : b > 1 && b < 5 ? 1 : 2]; };
-export const term = m => {
+export const term = (m, lang) => {
   const y = Math.floor(m / 12), r = m % 12;
-  return [y ? `${y} ${pl(y, ['год', 'года', 'лет'])}` : '', r ? `${r} ${pl(r, ['месяц', 'месяца', 'месяцев'])}` : ''].filter(Boolean).join(' ') || '0 месяцев';
+  return [y ? `${y} ${L(lang, pl(y, ['год', 'года', 'лет']), 'yil')}` : '', r ? `${r} ${L(lang, pl(r, ['месяц', 'месяца', 'месяцев']), 'oy')}` : ''].filter(Boolean).join(' ') || L(lang, '0 месяцев', '0 oy');
 };
 export const rateStr = r => String(Math.round(r * 100) / 100).replace('.', ',') + '%';
