@@ -181,3 +181,14 @@ export async function leads() {
   for (const l of old) if (!map[l.n]) map[l.n] = { status: 'new', ...l };
   return Object.values(map).sort((a, b) => b.t - a.t);
 }
+
+/** Обнулить статистику: удаляет расчёты и заявки, нумерация заявок с 1. Список пользователей остаётся (для рассылки), а отсчёт пользователей в статистике идёт с момента сброса. */
+export async function resetStats(now = Date.now()) {
+  if (storeKind === 'redis') await pipeline([['DEL', EV], ['DEL', LEADS], ['DEL', LEAD_MAP], ['DEL', LEAD_N], ['SET', 'tbc-bot:kv:statsFrom', String(now)]]);
+  else { const d = await load(); d._ev = []; d._leads = []; d._leadMap = {}; d._leadN = 0; (d._kv ||= {}).statsFrom = String(now); await save(); }
+}
+/** Пользователи для статистики: только активные после последнего сброса. */
+export async function statUsers() {
+  const [list, from] = await Promise.all([userList(), getKV('statsFrom')]);
+  return from ? list.filter(u => u.last >= +from) : list;
+}

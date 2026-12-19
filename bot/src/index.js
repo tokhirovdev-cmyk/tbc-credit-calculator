@@ -8,7 +8,7 @@ import { normalize, summary, money, term, rateStr, KINDS, L } from './calc.js';
 import { parseMessage } from './parse.js';
 import { buildPdf, fileName } from './pdf.js';
 import { checkInitData } from './telegram-auth.js';
-import { addUser, removeUser, allUsers, userList, countPdf, storeKind, logEvent, events, leads, getKV, setKV } from './store.js';
+import { addUser, removeUser, allUsers, userList, countPdf, storeKind, logEvent, events, leads, getKV, setKV, resetStats, statUsers } from './store.js';
 import { setupLeads, leadButton } from './leads.js';
 import { buildStats } from './stats.js';
 import { buildReport, periodFor, dayStart } from './report.js';
@@ -123,7 +123,7 @@ bot.command('chatid', ctx => (isAdmin(ctx) ? ctx.reply(`Chat ID: <code>${ctx.cha
 // отчёт: каждый день в REPORT_TIME (по умолчанию 09:00 по Ташкенту) за вчера — в группу заявок и админам;
 // /report — в любой момент: /report (сегодня), /report вчера|kecha, /report 7; /reporttime 09:00 — сменить время
 async function reportText(arg, now = Date.now()) {
-  const [ev, ld, us] = await Promise.all([events(), leads(), userList()]);
+  const [ev, ld, us] = await Promise.all([events(), leads(), statUsers()]);
   return buildReport({ events: ev, leads: ld, users: us, now, ...periodFor(arg, now) });
 }
 bot.command('report', async ctx => {
@@ -154,8 +154,22 @@ setInterval(() => { leadsApi.tick().catch(e => console.error('tick', e)); dailyR
 // /stats — статистика для администратора
 bot.command('stats', async ctx => {
   if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
-  const [ev, ld, us] = await Promise.all([events(), leads(), userList()]);
+  const [ev, ld, us] = await Promise.all([events(), leads(), statUsers()]);
   await ctx.reply(buildStats({ events: ev, leads: ld, users: us }), { parse_mode: 'HTML' });
+});
+// /resetstats — обнулить статистику и отчёты (с подтверждением)
+bot.command('resetstats', async ctx => {
+  if (!isAdmin(ctx)) return ctx.reply('Эта команда только для администратора. / Bu buyruq faqat administrator uchun.');
+  return ctx.reply('⚠️ Удалить все расчёты и заявки и начать статистику и отчёты с нуля? Нумерация заявок начнётся с №1. Список пользователей для рассылки останется.\n\n⚠️ Barcha hisoblar va arizalar o‘chirilib, statistika noldan boshlansinmi? Foydalanuvchilar ro‘yxati saqlanadi.', {
+    reply_markup: new InlineKeyboard().text('🗑 Да, обнулить / Ha', 'rs:go').text('Отмена / Bekor', 'rs:no'),
+  });
+});
+bot.callbackQuery('rs:no', async ctx => { await ctx.answerCallbackQuery(); await ctx.editMessageText('Отменено. / Bekor qilindi.'); });
+bot.callbackQuery('rs:go', async ctx => {
+  if (!isAdmin(ctx)) return ctx.answerCallbackQuery();
+  await resetStats();
+  await ctx.answerCallbackQuery('OK');
+  await ctx.editMessageText('✅ Статистика обнулена, отчёты считаются с этого момента. / Statistika tozalandi, hisobotlar shu paytdan boshlab hisoblanadi.');
 });
 const pending = new Map(); // админ → текст, ожидающий подтверждения
 
