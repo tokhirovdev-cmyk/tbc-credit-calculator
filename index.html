@@ -648,7 +648,9 @@ on('mode','click',e=>{const b=e.target.closest('button');if(b){S.mode=b.dataset.
 on('exD','toggle',()=>{S.open=$('exD').open;try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}});
 on('reset','click',()=>{S=DEF();render()});
 const tgLabels=()=>{if(inTg&&BOT_API){$('pdf1').textContent=T('Отправить график в чат','Jadvalni chatga yuborish');$('pdf2').textContent=T('Отправить PDF в чат','PDF’ni chatga yuborish')}};
-on('lead','click',sendLead);
+// заявки пока выключены: сайт и бот работают только как калькулятор (true — вернуть кнопку «Оставить заявку»)
+const LEADS=false;
+if(LEADS)on('lead','click',sendLead);else $('lead').remove();
 on('pdf1','click',e=>makePdf(e.currentTarget,$('pdfMsg1')));
 on('pdf2','click',e=>makePdf(e.currentTarget,$('pdfMsg2')));
 on('pdf3','click',e=>makePdf(e.currentTarget,$('pdfMsg1')));

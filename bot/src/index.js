@@ -32,6 +32,8 @@ bot.use(async (ctx, next) => { if (ctx.from?.id && !ctx.from.is_bot) addUser(ctx
 
 // заявки уходят в группу менеджеров (LEADS_CHAT_ID), без неё — администраторам в личку
 const LEADS_CHAT = process.env.LEADS_CHAT_ID || '';
+// заявки, статусы и напоминания; выключены, пока бот работает только как калькулятор (LEADS_ENABLED=1 — включить)
+const LEADS_ON = /^(1|true|yes|on)$/i.test(process.env.LEADS_ENABLED || '');
 const userLangEarly = ctx => langs.get(ctx.from?.id) || (String(ctx.from?.language_code || '').startsWith('uz') ? 'uz' : 'ru');
 let leadsApi;
 
@@ -88,7 +90,7 @@ function caption(p) {
 
 async function sendSchedule(chatId, p, src = 'chat') {
   const pdf = await buildPdf(p);
-  await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p), reply_markup: leadButton(p, p.lang) });
+  await bot.api.sendDocument(chatId, new InputFile(pdf, fileName(p)), { caption: caption(p), ...(LEADS_ON ? { reply_markup: leadButton(p, p.lang) } : {}) });
   countPdf(chatId);
   logEvent({ kind: p.kind, loan: p.loan, months: p.months, rate: p.rate, type: p.type, src, lang: p.lang, uid: chatId });
 }
@@ -115,7 +117,13 @@ const ANNOUNCE = [
 ].join('\n');
 
 const isAdmin = ctx => ADMINS.has(String(ctx.from?.id));
-leadsApi = setupLeads(bot, { leadsChat: LEADS_CHAT, admins: ADMINS, userLang });
+if (LEADS_ON) leadsApi = setupLeads(bot, { leadsChat: LEADS_CHAT, admins: ADMINS, userLang });
+else {
+  // старые кнопки заявок под прежними PDF и команды заявок, пока заявки выключены
+  const off = ctx => L(userLang(ctx), 'Заявки через бота сейчас не принимаются. Бот работает как кредитный калькулятор.', 'Hozircha bot orqali arizalar qabul qilinmaydi. Bot kredit kalkulyatori sifatida ishlaydi.');
+  bot.command(['ariza', 'zayavka', 'lead', 'cancel'], ctx => ctx.reply(off(ctx)));
+  bot.callbackQuery(/^(app:|ls:|lead:|et:|reg:)/, ctx => ctx.answerCallbackQuery({ text: off(ctx), show_alert: true }));
+}
 
 // /chatid — узнать id группы для LEADS_CHAT_ID (добавьте бота в группу и отправьте там /chatid)
 bot.command('chatid', ctx => (isAdmin(ctx) ? ctx.reply(`Chat ID: <code>${ctx.chat.id}</code>`, { parse_mode: 'HTML' }) : undefined));
@@ -145,11 +153,11 @@ async function dailyReport(now = Date.now()) {
   if (hhmm < when || (await getKV('reportSent')) === today) return;
   await setKV('reportSent', today);
   const text = await reportText('вчера', now);
-  const targets = new Set([...(LEADS_CHAT ? [LEADS_CHAT] : []), ...ADMINS]);
+  const targets = new Set([...(LEADS_ON && LEADS_CHAT ? [LEADS_CHAT] : []), ...ADMINS]);
   for (const chat of targets) await bot.api.sendMessage(chat, text, { parse_mode: 'HTML' }).catch(e => console.error('Отчёт', chat, e.description || e.message));
 }
 // раз в минуту: напоминания по заявкам и ежедневный отчёт (сервер не спит благодаря пингу каждые 5 минут)
-setInterval(() => { leadsApi.tick().catch(e => console.error('tick', e)); dailyReport().catch(e => console.error('report', e)); }, 60e3);
+setInterval(() => { leadsApi?.tick().catch(e => console.error('tick', e)); dailyReport().catch(e => console.error('report', e)); }, 60e3);
 
 // /stats — статистика для администратора
 bot.command('stats', async ctx => {
@@ -303,7 +311,7 @@ http.createServer(async (req, res) => {
     addUser(user);
     const p = normalize(params || {});
     langs.set(user.id, p.lang);
-    if (body.includes('"lead":true')) await leadsApi.begin(user.id, user, p.lang, p, 'miniapp');
+    if (LEADS_ON && body.includes('"lead":true')) await leadsApi.begin(user.id, user, p.lang, p, 'miniapp');
     else await sendSchedule(user.id, p, 'miniapp');
     json(res, 200, { ok: true });
   } catch (e) {
